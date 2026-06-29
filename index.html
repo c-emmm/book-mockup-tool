@@ -1,0 +1,911 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Book Builder — Adaptive Security</title>
+<!--
+  Standalone 3D book mockup builder.
+
+  Self-contained: three.js loads from a CDN via the import map below, so this
+  single file works two ways —
+    1. Double-click to open from disk (file://), or
+    2. Deploys with the site at /book-builder.html for a shareable link.
+
+  Geometry, lighting and color-fidelity logic are a 1:1 port of the in-app
+  <Book3D> component (src/components/Book3D.tsx). Adds a high-resolution
+  screenshot export (up to 4K, transparent PNG supported) that the React
+  tuner doesn't have.
+-->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.184.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.184.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root {
+    --text: #0a0a0a;
+    --subtle: rgba(10, 10, 10, 0.6);
+    --border: rgba(10, 10, 10, 0.14);
+    --panel: 340px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: Inter, system-ui, -apple-system, sans-serif;
+    color: var(--text);
+    overflow: hidden;
+  }
+
+  /* ── Stage ─────────────────────────────────────────────────────────── */
+  #stage {
+    position: fixed;
+    inset: 0 var(--panel) 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 48px;
+    transition: background 0.3s ease;
+    background: #f0f2f3;
+  }
+  #stage.checker {
+    background-image:
+      linear-gradient(45deg, #cfd3d8 25%, transparent 25%),
+      linear-gradient(-45deg, #cfd3d8 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #cfd3d8 75%),
+      linear-gradient(-45deg, transparent 75%, #cfd3d8 75%);
+    background-size: 24px 24px;
+    background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+    background-color: #e6e9ec;
+  }
+  #book { width: min(620px, 100%); height: min(820px, 88vh); position: relative; }
+  #book canvas { display: block; width: 100%; height: 100%; }
+
+  /* drop hint */
+  #drop {
+    position: absolute; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    border: 2px dashed rgba(10,10,10,0.4);
+    background: rgba(255,255,255,0.55);
+    font-size: 14px; font-weight: 500; pointer-events: none;
+    border-radius: 12px;
+  }
+  body.dragging #drop { display: flex; }
+
+  /* ── Panel ─────────────────────────────────────────────────────────── */
+  aside {
+    position: fixed; top: 0; right: 0; height: 100%; width: var(--panel);
+    z-index: 40; padding: 24px 22px 48px;
+    border-left: 1px dashed var(--border);
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    overflow-y: auto; font-size: 13px;
+  }
+  aside h1 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+  aside .sub { margin: 0 0 20px; color: var(--subtle); font-size: 11px; line-height: 1.5; }
+  aside code { font-family: "DM Mono", ui-monospace, monospace; font-size: 11px; }
+
+  .section { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px dashed var(--border); }
+  .section > .label {
+    font-family: "DM Mono", ui-monospace, monospace; font-size: 10px;
+    text-transform: uppercase; letter-spacing: 0.08em; color: var(--subtle);
+    margin: 0 0 12px;
+  }
+
+  label.row { display: block; margin-bottom: 12px; }
+  .rowhead { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 12px; }
+  .rowhead .val { color: var(--subtle); font-family: "DM Mono", ui-monospace, monospace; }
+  .hint { font-size: 10px; color: var(--subtle); margin-top: 2px; }
+  input[type=range] { width: 100%; accent-color: var(--text); }
+
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  button.chip {
+    flex: 1 1 auto; padding: 7px 10px; font-size: 11px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); border-radius: 4px; cursor: pointer;
+    font-family: inherit;
+  }
+  button.chip.active { background: rgba(10, 10, 10, 0.07); }
+  button.chip:hover { background: rgba(10, 10, 10, 0.05); }
+
+  .uploadrow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: rgba(10,10,10,0.18); }
+  .dot.on { background: #39b54a; }
+  .uploadrow .nm { flex: 1; color: var(--subtle); font-size: 12px; }
+  .uploadrow button { padding: 5px 9px; font-size: 11px; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 4px; cursor: pointer; font-family: inherit; }
+
+  .toggle {
+    display: flex; width: 100%; align-items: center; justify-content: space-between;
+    margin-bottom: 12px; padding: 8px 10px; font-size: 12px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); border-radius: 4px; cursor: pointer; font-family: inherit;
+  }
+  .toggle .state { font-family: "DM Mono", ui-monospace, monospace; font-size: 11px; }
+
+  select, input[type=number], input[type=text] {
+    font-family: inherit; border: 1px solid var(--border); border-radius: 4px;
+    padding: 7px 9px; font-size: 12px; color: var(--text); background: #fff;
+  }
+  select { width: 100%; cursor: pointer; }
+
+  .colorrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .colorrow input[type=color] { width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 4px; padding: 0; background: transparent; cursor: pointer; }
+  .colorrow input[type=text] { width: 86px; font-family: "DM Mono", ui-monospace, monospace; font-size: 11px; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+  button.primary {
+    width: 100%; padding: 11px 14px; font-size: 12px; font-weight: 600;
+    border: none; border-radius: 4px; cursor: pointer; font-family: inherit;
+    background: #FFD54A; color: #090d12;
+  }
+  button.primary:hover { background: #ffce2e; }
+  button.ghost {
+    width: 100%; padding: 9px 14px; font-size: 12px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); border-radius: 4px; cursor: pointer; font-family: inherit;
+  }
+  button.ghost:hover { background: rgba(10,10,10,0.05); }
+
+  pre {
+    margin-top: 14px; padding: 12px; background: rgba(10,10,10,0.04); border-radius: 4px;
+    font-size: 11px; line-height: 1.5; font-family: "DM Mono", ui-monospace, monospace;
+    color: var(--subtle); overflow: auto; max-height: 240px;
+  }
+
+  /* Floating share button bottom-left of stage */
+  #share {
+    position: fixed; left: 16px; bottom: 16px; z-index: 45;
+    padding: 9px 14px; font-size: 12px; font-weight: 500; font-family: inherit;
+    color: #0a0a0a; background: rgba(255,255,255,0.9); border: 1px solid var(--border);
+    border-radius: 8px; backdrop-filter: blur(8px); box-shadow: 0 2px 10px rgba(10,10,10,0.1);
+    cursor: pointer;
+  }
+
+  /* tiny toast */
+  #toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(20px);
+    z-index: 60; padding: 10px 18px; border-radius: 8px; background: #090d12; color: #fff;
+    font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <div id="book"></div>
+    <div id="drop">Drop an image to set the front cover</div>
+  </div>
+
+  <button id="share">⤴ Share / copy link</button>
+  <div id="toast"></div>
+
+  <aside data-panel>
+    <h1>Book Builder</h1>
+    <p class="sub">Upload a cover + spine, drag the book to rotate it (or use the Yaw/Pitch sliders), then export a high-res render. Drag any image onto the stage to set the cover.</p>
+    <div id="controls"></div>
+  </aside>
+
+<script type="module">
+import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+/* ── Default config (ported from book3DConfig.ts) ─────────────────────── */
+const DEFAULTS = {
+  width: 6.05, height: 9, thickness: 0.7, autoRatio: true,
+  coverColor: "#222730", pageColor: "#ece3cf", roughness: 0.6, metalness: 0,
+  angleY: 18, angleX: -3, fitMargin: 1.2, scale: 1, alignX: 0, alignY: 0, perspective: 28,
+  toneMapping: "neutral", exposure: 1, ambient: 1.1, keyLight: 1.25, fillLight: 0.4,
+  lightAngle: 52, lightHeight: 0.55, envIntensity: 0.25,
+  interactive: false, cursorYaw: 5, cursorPitch: 5, smoothing: 0.3,
+  parallaxScope: "viewport", hoverLift: 0, shadowOpacity: 0,
+};
+const cfg = structuredClone(DEFAULTS);
+
+const BG_PRESETS = [
+  { label: "Card (F0F2F3)", value: "#f0f2f3" },
+  { label: "Page (F6F7F9)", value: "#f6f7f9" },
+  { label: "White", value: "#ffffff" },
+  { label: "Midnight", value: "#090d12" },
+  { label: "Transparent", value: "transparent" },
+];
+let bg = BG_PRESETS[0].value;
+
+const TONE_MAPS = [
+  { value: "neutral", label: "PBR Neutral (truest color)" },
+  { value: "none", label: "None (raw)" },
+  { value: "linear", label: "Linear" },
+  { value: "aces", label: "ACES Filmic (cinematic)" },
+];
+
+const textureUrls = { cover: null, spine: null, back: null };
+
+/* ── three.js scene ───────────────────────────────────────────────────── */
+const container = document.getElementById("book");
+
+const canvas = document.createElement("canvas");
+canvas.style.display = "block"; canvas.style.width = "100%"; canvas.style.height = "100%";
+container.appendChild(canvas);
+
+const renderer = new THREE.WebGLRenderer({
+  canvas, antialias: true, alpha: true, preserveDrawingBuffer: true,
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 200);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environment = envTex;
+
+const ambient = new THREE.AmbientLight(0xffffff, 1);
+scene.add(ambient);
+const keyLight = new THREE.DirectionalLight(0xffffff, 1);
+scene.add(keyLight, keyLight.target);
+const fillLight = new THREE.DirectionalLight(0xffffff, 0.4);
+scene.add(fillLight);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(80, 80),
+  new THREE.ShadowMaterial({ opacity: 0.22 }),
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const pivot = new THREE.Group();
+const bookGroup = new THREE.Group();
+pivot.add(bookGroup);
+scene.add(pivot);
+
+let baseOffsetX = 0, baseOffsetY = 0, worldPerPx = 0;
+let textures = { cover: null, spine: null, back: null };
+
+function toThreeTone(t) {
+  switch (t) {
+    case "none": return THREE.NoToneMapping;
+    case "aces": return THREE.ACESFilmicToneMapping;
+    case "linear": return THREE.LinearToneMapping;
+    default: return THREE.NeutralToneMapping;
+  }
+}
+
+function disposeGroup(g) {
+  g.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) (Array.isArray(obj.material) ? obj.material : [obj.material]).forEach((m) => m.dispose());
+  });
+}
+
+function makeCoverShape(W, H, R) {
+  const s = new THREE.Shape();
+  s.moveTo(-W / 2, H / 2);
+  s.lineTo(W / 2 - R, H / 2);
+  s.quadraticCurveTo(W / 2, H / 2, W / 2, H / 2 - R);
+  s.lineTo(W / 2, -H / 2 + R);
+  s.quadraticCurveTo(W / 2, -H / 2, W / 2 - R, -H / 2);
+  s.lineTo(-W / 2, -H / 2);
+  s.lineTo(-W / 2, H / 2);
+  return s;
+}
+
+function prepTex(tex) {
+  if (!tex) return null;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildBook() {
+  disposeGroup(bookGroup);
+  bookGroup.clear();
+
+  const w = cfg.width, h = cfg.height, d = cfg.thickness;
+  const baseColor = new THREE.Color(cfg.coverColor);
+
+  const overhang = 0.08;
+  const coverW = w + overhang;
+  const coverH = h + overhang * 2;
+  const coverPlateD = Math.min(0.06, Math.max(0.03, d * 0.05));
+  const pageD = Math.max(d - coverPlateD * 2, 0.1);
+  const cornerR = Math.min(0.08, coverW * 0.022);
+
+  function coverMat(tex) {
+    return new THREE.MeshStandardMaterial({
+      color: tex ? 0xffffff : baseColor,
+      map: prepTex(tex),
+      roughness: cfg.roughness,
+      metalness: cfg.metalness,
+    });
+  }
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: baseColor, roughness: Math.min(1, cfg.roughness + 0.1), metalness: cfg.metalness,
+  });
+
+  function buildCoverPlate(faceMat) {
+    const shape = makeCoverShape(coverW, coverH, cornerR);
+    const settings = {
+      depth: coverPlateD, bevelEnabled: false, curveSegments: 16,
+      UVGenerator: {
+        generateTopUV(_g, vertices, iA, iB, iC) {
+          const p = (i) => [
+            (vertices[i * 3] + coverW / 2) / coverW,
+            (vertices[i * 3 + 1] + coverH / 2) / coverH,
+          ];
+          const [au, av] = p(iA), [bu, bv] = p(iB), [cu, cv] = p(iC);
+          return [new THREE.Vector2(au, av), new THREE.Vector2(bu, bv), new THREE.Vector2(cu, cv)];
+        },
+        generateSideWallUV() {
+          return [new THREE.Vector2(0, 0), new THREE.Vector2(1, 0), new THREE.Vector2(1, 1), new THREE.Vector2(0, 1)];
+        },
+      },
+    };
+    const geom = new THREE.ExtrudeGeometry(shape, settings);
+    geom.computeVertexNormals();
+    const mesh = new THREE.Mesh(geom, [faceMat, edgeMat]);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  const platePosX = coverW / 2;
+
+  const frontPlate = buildCoverPlate(coverMat(textures.cover));
+  frontPlate.position.set(platePosX, 0, pageD / 2);
+  bookGroup.add(frontPlate);
+
+  const backPlate = buildCoverPlate(coverMat(textures.back));
+  backPlate.rotation.x = Math.PI;
+  backPlate.position.set(platePosX, 0, -pageD / 2);
+  bookGroup.add(backPlate);
+
+  const spineBulge = Math.min(0.1, Math.max(0.03, d * 0.06));
+  const arcR = (d * d + 4 * spineBulge * spineBulge) / (8 * spineBulge);
+  const arcCx = Math.sqrt(arcR * arcR - (d * d) / 4);
+  const arcDelta = Math.asin(d / (2 * arcR));
+
+  const spineGeom = new THREE.CylinderGeometry(
+    arcR, arcR, coverH, 64, 1, true,
+    (3 * Math.PI) / 2 - arcDelta, 2 * arcDelta,
+  );
+  spineGeom.computeVertexNormals();
+  const spineMesh = new THREE.Mesh(spineGeom, coverMat(textures.spine));
+  spineMesh.position.set(arcCx, 0, 0);
+  spineMesh.castShadow = true; spineMesh.receiveShadow = true;
+  bookGroup.add(spineMesh);
+
+  const capMat = new THREE.MeshStandardMaterial({
+    color: baseColor, roughness: cfg.roughness, metalness: cfg.metalness, side: THREE.DoubleSide,
+  });
+  function buildSpineCap(isTop) {
+    const shape = new THREE.Shape();
+    shape.moveTo(0, d / 2);
+    shape.lineTo(0, -d / 2);
+    shape.absarc(arcCx, 0, arcR, Math.atan2(-d / 2, -arcCx), Math.atan2(d / 2, -arcCx), true);
+    const geom = new THREE.ShapeGeometry(shape, 24);
+    geom.rotateX(Math.PI / 2);
+    const mesh = new THREE.Mesh(geom, capMat);
+    mesh.position.set(0, isTop ? coverH / 2 : -coverH / 2, 0);
+    return mesh;
+  }
+  bookGroup.add(buildSpineCap(true));
+  bookGroup.add(buildSpineCap(false));
+
+  const pageInsetX = 0.04, pageInsetY = 0.04;
+  const pagesGeom = new THREE.BoxGeometry(w - pageInsetX, h - pageInsetY * 2, pageD);
+  const pageMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(cfg.pageColor), roughness: 0.95, metalness: 0,
+  });
+  const pagesMesh = new THREE.Mesh(pagesGeom, pageMat);
+  pagesMesh.position.set(w / 2, 0, 0);
+  pagesMesh.castShadow = true; pagesMesh.receiveShadow = true;
+  bookGroup.add(pagesMesh);
+
+  bookGroup.position.set(-((w + overhang) - spineBulge) / 2, 0, 0);
+  ground.position.y = -h / 2 - 0.25;
+}
+
+function syncScene() {
+  renderer.toneMapping = toThreeTone(cfg.toneMapping);
+  renderer.toneMappingExposure = cfg.exposure;
+  ambient.intensity = cfg.ambient;
+  keyLight.intensity = cfg.keyLight;
+  fillLight.intensity = cfg.fillLight;
+  scene.environmentIntensity = cfg.envIntensity;
+
+  const angle = (cfg.lightAngle * Math.PI) / 180;
+  const heightN = Math.max(-1, Math.min(1, cfg.lightHeight));
+  const dist = 14;
+  const horiz = Math.cos(Math.asin(heightN));
+  keyLight.position.set(Math.cos(angle) * dist * horiz, heightN * dist, Math.sin(angle) * dist * horiz);
+  keyLight.target.position.set(0, 0, 0);
+  fillLight.position.set(-Math.cos(angle) * dist * 0.85, -0.25 * dist, -Math.sin(angle) * dist * 0.85);
+
+  ground.material.opacity = cfg.shadowOpacity;
+  const enableShadow = cfg.shadowOpacity > 0.001;
+  renderer.shadowMap.enabled = enableShadow;
+  if (enableShadow && !keyLight.castShadow) {
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.left = -12; keyLight.shadow.camera.right = 12;
+    keyLight.shadow.camera.top = 12; keyLight.shadow.camera.bottom = -12;
+    keyLight.shadow.camera.near = 0.1; keyLight.shadow.camera.far = 60;
+    keyLight.shadow.bias = -0.0005; keyLight.shadow.radius = 4;
+  }
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  applyFraming();
+}
+
+function applyFraming() {
+  camera.fov = Math.max(5, Math.min(80, cfg.perspective));
+  const fov = (camera.fov * Math.PI) / 180;
+  const scale = Math.max(0.1, cfg.scale);
+  const fitDist = (cfg.height * cfg.fitMargin) / 2 / Math.tan(fov / 2) / scale;
+  camera.position.set(0, 0, fitDist);
+  camera.lookAt(0, 0, 0);
+  camera.updateProjectionMatrix();
+
+  const halfH = Math.tan(fov / 2) * fitDist;
+  const halfW = halfH * camera.aspect;
+  baseOffsetX = cfg.alignX * Math.max(0, halfW - cfg.width / 2);
+  baseOffsetY = cfg.alignY * Math.max(0, halfH - cfg.height / 2);
+  pivot.position.x = baseOffsetX;
+
+  const heightPx = container.clientHeight || 1;
+  worldPerPx = (2 * halfH) / heightPx;
+}
+
+function onResize() {
+  const w = container.clientWidth, h = container.clientHeight;
+  if (!w || !h) return;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+  applyFraming();
+  wake();
+}
+new ResizeObserver(onResize).observe(container);
+
+/* ── Pose / cursor follow / render loop ───────────────────────────────── */
+const staticMode = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const restTarget = { rx: 0, ry: 0 };
+const target = { rx: 0, ry: 0 };
+const current = { rx: 0, ry: 0 };
+let hovering = false, hoverActive = false, rafId = null, liftCurrent = 0;
+let dragging = false, dragStart = null;
+
+function refreshRest() {
+  restTarget.rx = (cfg.angleX * Math.PI) / 180;
+  restTarget.ry = (cfg.angleY * Math.PI) / 180;
+}
+function wake() { if (rafId === null) rafId = requestAnimationFrame(tick); }
+
+function tick() {
+  rafId = null;
+  const smoothing = staticMode ? 1 : Math.max(0.01, cfg.smoothing);
+  const dx = target.rx - current.rx, dy = target.ry - current.ry;
+  current.rx += dx * smoothing; current.ry += dy * smoothing;
+  const rotSettled = Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4;
+  if (rotSettled) { current.rx = target.rx; current.ry = target.ry; }
+
+  const LIFT_DAMP = staticMode ? 1 : 0.07;
+  const liftTarget = hoverActive && !staticMode ? (cfg.hoverLift || 0) * worldPerPx : 0;
+  const ldx = liftTarget - liftCurrent;
+  liftCurrent += ldx * LIFT_DAMP;
+  const liftSettled = Math.abs(ldx) < 1e-5;
+  if (liftSettled) liftCurrent = liftTarget;
+
+  pivot.rotation.x = current.rx;
+  pivot.rotation.y = current.ry;
+  pivot.position.y = baseOffsetY + liftCurrent;
+
+  renderer.render(scene, camera);
+  if (!rotSettled || !liftSettled) rafId = requestAnimationFrame(tick);
+}
+
+function setTargetFromPointer(nx, ny) {
+  if (!cfg.interactive || staticMode) { target.rx = restTarget.rx; target.ry = restTarget.ry; wake(); return; }
+  target.ry = restTarget.ry + nx * 2 * ((cfg.cursorYaw * Math.PI) / 180);
+  target.rx = restTarget.rx + -ny * 2 * ((cfg.cursorPitch * Math.PI) / 180);
+  wake();
+}
+window.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch" || staticMode || dragging) return;
+  let nx, ny;
+  if (cfg.parallaxScope === "viewport") {
+    nx = e.clientX / window.innerWidth - 0.5; ny = e.clientY / window.innerHeight - 0.5;
+  } else {
+    const rect = container.getBoundingClientRect();
+    const u = (e.clientX - rect.left) / rect.width, v = (e.clientY - rect.top) / rect.height;
+    if (u < 0 || u > 1 || v < 0 || v > 1) { if (hovering) { hovering = false; target.rx = restTarget.rx; target.ry = restTarget.ry; wake(); } return; }
+    nx = u - 0.5; ny = v - 0.5;
+  }
+  hovering = true; setTargetFromPointer(nx, ny);
+}, { passive: true });
+container.addEventListener("pointerenter", (e) => { if (e.pointerType !== "touch" && !staticMode) { hoverActive = true; wake(); } });
+container.addEventListener("pointerleave", () => { hoverActive = false; if (cfg.parallaxScope === "self") { hovering = false; target.rx = restTarget.rx; target.ry = restTarget.ry; } wake(); });
+
+/* ── Drag to rotate — writes the resting yaw/pitch directly, so the book and
+   the sliders stay in lockstep. ─────────────────────────────────────────── */
+const DRAG_SENS = 0.4; // degrees per pixel
+const clampDeg = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+container.style.cursor = "grab";
+container.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.pointerType === "touch") return;
+  dragging = true;
+  dragStart = { x: e.clientX, y: e.clientY, yaw: cfg.angleY, pitch: cfg.angleX };
+  container.setPointerCapture(e.pointerId);
+  container.style.cursor = "grabbing";
+});
+container.addEventListener("pointermove", (e) => {
+  if (!dragging || !dragStart) return;
+  const yaw = clampDeg(Math.round(dragStart.yaw + (e.clientX - dragStart.x) * DRAG_SENS), -180, 180);
+  // Drag up → tilt the top toward the viewer (orbit-camera convention).
+  const pitch = clampDeg(Math.round(dragStart.pitch - (e.clientY - dragStart.y) * DRAG_SENS), -90, 90);
+  setSlider("angleY", yaw);
+  setSlider("angleX", pitch);
+  // Jump straight to the new pose so the drag tracks the pointer with no lag.
+  current.rx = target.rx = restTarget.rx;
+  current.ry = target.ry = restTarget.ry;
+  wake();
+});
+const endDrag = (e) => {
+  if (!dragging) return;
+  dragging = false; dragStart = null;
+  container.style.cursor = "grab";
+  try { container.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
+};
+container.addEventListener("pointerup", endDrag);
+container.addEventListener("pointercancel", endDrag);
+
+/* ── Texture loading ──────────────────────────────────────────────────── */
+function loadTextures() {
+  const loader = new THREE.TextureLoader();
+  loader.setCrossOrigin("anonymous");
+  const load = (url, flipY = true) => new Promise((resolve) => {
+    if (!url) return resolve(null);
+    loader.load(url, (tex) => { tex.flipY = flipY; resolve(tex); }, undefined, () => resolve(null));
+  });
+  Promise.all([load(textureUrls.cover), load(textureUrls.spine), load(textureUrls.back, false)])
+    .then(([cover, spine, back]) => {
+      textures.cover?.dispose(); textures.spine?.dispose(); textures.back?.dispose();
+      textures = { cover, spine, back };
+      buildBook(); wake();
+    });
+}
+
+function rebuild() { refreshRest(); buildBook(); syncScene(); if (!hovering) { target.rx = restTarget.rx; target.ry = restTarget.ry; } wake(); }
+function resync() { refreshRest(); syncScene(); if (!hovering) { target.rx = restTarget.rx; target.ry = restTarget.ry; } wake(); }
+
+/* ── Initial build ─────────────────────────────────────────────────────── */
+refreshRest(); buildBook(); syncScene(); onResize();
+current.rx = target.rx = restTarget.rx;
+current.ry = target.ry = restTarget.ry;
+applyStageBg(); wake();
+
+/* ════════════════════════════════════════════════════════════════════════
+   High-resolution screenshot export
+   ════════════════════════════════════════════════════════════════════════ */
+function exportImage(outW, outH, { transparent, jpeg }) {
+  // Settle the pose to the resting angle so the export is deterministic
+  // (not mid cursor-lean) and capture at full target resolution.
+  const prev = {
+    size: renderer.getSize(new THREE.Vector2()),
+    pr: renderer.getPixelRatio(),
+    aspect: camera.aspect,
+    rx: current.rx, ry: current.ry, liftCurrent, posY: pivot.position.y,
+  };
+
+  // Freeze to rest pose, no hover lift.
+  pivot.rotation.x = restTarget.rx;
+  pivot.rotation.y = restTarget.ry;
+  pivot.position.y = baseOffsetY;
+
+  renderer.setPixelRatio(1);
+  renderer.setSize(outW, outH, false);
+  camera.aspect = outW / outH;
+  camera.updateProjectionMatrix();
+  applyFraming();
+  pivot.position.y = baseOffsetY; // applyFraming recomputes baseOffsetY
+
+  const clearAlpha = transparent ? 0 : 1;
+  const clearColor = new THREE.Color(transparent ? 0x000000 : (bg === "transparent" ? 0xffffff : bg));
+  renderer.setClearColor(clearColor, clearAlpha);
+
+  renderer.render(scene, camera);
+  const mime = jpeg ? "image/jpeg" : "image/png";
+  const dataUrl = canvas.toDataURL(mime, jpeg ? 0.95 : undefined);
+
+  // Restore live view.
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(prev.pr);
+  renderer.setSize(prev.size.x, prev.size.y, false);
+  camera.aspect = prev.aspect;
+  camera.updateProjectionMatrix();
+  applyFraming();
+  current.rx = prev.rx; current.ry = prev.ry; liftCurrent = prev.liftCurrent;
+  wake();
+
+  // Download.
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = `book-mockup-${outW}x${outH}.${jpeg ? "jpg" : "png"}`;
+  a.click();
+  toast(`Saved ${outW}×${outH} ${jpeg ? "JPG" : "PNG"}`);
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   Control panel (built imperatively to keep the file self-contained)
+   ════════════════════════════════════════════════════════════════════════ */
+const root = document.getElementById("controls");
+
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  Object.entries(props).forEach(([k, v]) => {
+    if (k === "class") n.className = v;
+    else if (k === "style") n.style.cssText = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "html") n.innerHTML = v;
+    else n.setAttribute(k, v);
+  });
+  kids.flat().forEach((c) => n.append(c?.nodeType ? c : document.createTextNode(c ?? "")));
+  return n;
+}
+
+function section(title, ...kids) {
+  return el("div", { class: "section" }, el("p", { class: "label" }, title), ...kids);
+}
+
+function slider(label, key, min, max, step, hint) {
+  const valEl = el("span", { class: "val" }, String(cfg[key]));
+  const input = el("input", {
+    type: "range", min, max, step, value: cfg[key],
+    oninput: (e) => {
+      cfg[key] = Number(e.target.value);
+      valEl.textContent = String(cfg[key]);
+      onCfgChange(key);
+    },
+  });
+  sliderRefs[key] = { input, valEl };
+  return el("label", { class: "row" },
+    el("div", { class: "rowhead" }, el("span", {}, label), valEl),
+    input,
+    hint ? el("div", { class: "hint" }, hint) : "",
+  );
+}
+const sliderRefs = {};
+
+function toggle(label, key) {
+  const state = el("span", { class: "state" }, cfg[key] ? "ON" : "OFF");
+  return el("button", {
+    class: "toggle",
+    onclick: () => { cfg[key] = !cfg[key]; state.textContent = cfg[key] ? "ON" : "OFF"; onCfgChange(key); },
+  }, el("span", {}, label), state);
+}
+
+function colorField(label, key) {
+  const txt = el("input", { type: "text", value: cfg[key], oninput: (e) => { cfg[key] = e.target.value; picker.value = e.target.value; onCfgChange(key); } });
+  const picker = el("input", { type: "color", value: cfg[key], oninput: (e) => { cfg[key] = e.target.value; txt.value = e.target.value; onCfgChange(key); } });
+  return el("div", { class: "colorrow" }, el("span", {}, label), el("span", { style: "display:flex;align-items:center;gap:6px" }, picker, txt));
+}
+
+function segmented(key, options) {
+  const btns = options.map((o) =>
+    el("button", {
+      class: "chip" + (cfg[key] === o.id ? " active" : ""),
+      onclick: () => { cfg[key] = o.id; btns.forEach((b, i) => b.classList.toggle("active", options[i].id === o.id)); onCfgChange(key); },
+    }, o.label));
+  return el("div", { class: "btns" }, ...btns);
+}
+
+function uploadRow(label, slot) {
+  const dot = el("span", { class: "dot" });
+  const file = el("input", { type: "file", accept: "image/*", style: "display:none" });
+  file.addEventListener("change", (e) => handleUpload(slot, e.target.files?.[0], dot));
+  return el("div", { class: "uploadrow" },
+    dot,
+    el("span", { class: "nm" }, label),
+    el("button", { onclick: () => file.click() }, "Upload"),
+    el("button", { onclick: () => { textureUrls[slot] = null; dot.classList.remove("on"); loadTextures(); } }, "×"),
+    file,
+  );
+}
+
+function handleUpload(slot, fileObj, dot) {
+  if (!fileObj) return;
+  const url = URL.createObjectURL(fileObj);
+  if (cfg.autoRatio) {
+    const img = new Image();
+    img.onload = () => {
+      const ratio = img.naturalWidth / img.naturalHeight;
+      if (slot === "cover") setSlider("width", clamp(cfg.height * ratio, 2, 14));
+      else if (slot === "spine") setSlider("thickness", clamp((cfg.height + 0.16) * ratio, 0.3, 3.5));
+    };
+    img.src = url;
+  }
+  textureUrls[slot] = url;
+  dot?.classList.add("on");
+  loadTextures();
+}
+const clamp = (v, lo, hi) => Number(Math.max(lo, Math.min(hi, v)).toFixed(2));
+function setSlider(key, v) {
+  cfg[key] = v;
+  const r = sliderRefs[key];
+  if (r) { r.input.value = v; r.valEl.textContent = String(v); }
+  onCfgChange(key);
+}
+
+/* Which keys trigger a geometry rebuild vs. a cheap re-sync. */
+const REBUILD_KEYS = new Set(["width", "height", "thickness", "coverColor", "pageColor", "roughness", "metalness"]);
+let jsonEl;
+function onCfgChange(key) {
+  if (REBUILD_KEYS.has(key)) rebuild(); else resync();
+  if (jsonEl) jsonEl.textContent = JSON.stringify(cfg, null, 2);
+}
+
+function applyStageBg() {
+  const stage = document.getElementById("stage");
+  if (bg === "transparent") { stage.classList.add("checker"); stage.style.background = ""; }
+  else { stage.classList.remove("checker"); stage.style.background = bg; }
+}
+
+/* ── Build the panel ──────────────────────────────────────────────────── */
+root.append(
+  section("Artwork",
+    uploadRow("Front cover", "cover"),
+    uploadRow("Spine", "spine"),
+    uploadRow("Back cover", "back"),
+    toggle("Auto-fit size to artwork", "autoRatio"),
+  ),
+);
+
+// Stage background
+{
+  const btns = BG_PRESETS.map((p) =>
+    el("button", {
+      class: "chip" + (bg === p.value ? " active" : ""),
+      onclick: () => { bg = p.value; btns.forEach((b, i) => b.classList.toggle("active", BG_PRESETS[i].value === bg)); applyStageBg(); },
+    }, p.label));
+  root.append(section("Stage background", el("div", { class: "btns" }, ...btns)));
+}
+
+root.append(
+  section("Dimensions (inches)",
+    slider("Width", "width", 2, 14, 0.05),
+    slider("Height", "height", 3, 16, 0.05),
+    slider("Thickness", "thickness", 0.3, 3.5, 0.05),
+  ),
+  section("Default angle & framing",
+    slider("Yaw (spine turn)", "angleY", -180, 180, 1, "drag the book to rotate · + shows the spine on the left"),
+    slider("Pitch (tilt)", "angleX", -90, 90, 1),
+    slider("Fit margin", "fitMargin", 1, 1.8, 0.02, "zoom out / padding"),
+    slider("Perspective (FOV)", "perspective", 8, 60, 1, "low = flat · high = dramatic"),
+  ),
+  section("Layout in frame",
+    slider("Scale", "scale", 0.3, 1.5, 0.01),
+    slider("Align X", "alignX", -1, 1, 0.02, "−1 left · 0 center · +1 right"),
+    slider("Align Y", "alignY", -1, 1, 0.02, "−1 bottom · 0 center · +1 top"),
+  ),
+);
+
+// Tone mapping select
+{
+  const sel = el("select", { onchange: (e) => { cfg.toneMapping = e.target.value; onCfgChange("toneMapping"); } },
+    ...TONE_MAPS.map((t) => el("option", { value: t.value, ...(t.value === cfg.toneMapping ? { selected: "" } : {}) }, t.label)));
+  root.append(section("Lighting (color-safe)",
+    el("label", { class: "row" }, el("div", { class: "rowhead" }, el("span", {}, "Tone mapping")), sel),
+    slider("Exposure", "exposure", 0.4, 1.8, 0.02),
+    slider("Ambient (flat fill)", "ambient", 0, 2, 0.05, "higher = flatter, truer color"),
+    slider("Key light", "keyLight", 0, 3, 0.05),
+    slider("Fill light", "fillLight", 0, 2, 0.05),
+    slider("Light angle", "lightAngle", 0, 360, 1),
+    slider("Light height", "lightHeight", -1, 1, 0.02),
+    slider("Env reflections", "envIntensity", 0, 1.5, 0.05, "low keeps paper untinted"),
+  ));
+}
+
+root.append(
+  section("Surface",
+    slider("Roughness", "roughness", 0.1, 1, 0.02),
+    slider("Metalness", "metalness", 0, 0.5, 0.02),
+    colorField("Binding / edges", "coverColor"),
+    colorField("Pages", "pageColor"),
+    slider("Contact shadow", "shadowOpacity", 0, 0.5, 0.01),
+  ),
+  section("Cursor interactivity",
+    toggle("React to cursor", "interactive"),
+    slider("Yaw range (deg)", "cursorYaw", 0, 40, 1),
+    slider("Pitch range (deg)", "cursorPitch", 0, 30, 1),
+    slider("Smoothing", "smoothing", 0.02, 0.4, 0.01, "lower = slower, silkier"),
+    slider("Hover lift (px)", "hoverLift", 0, 40, 1),
+    segmented("parallaxScope", [{ id: "self", label: "Per-card" }, { id: "viewport", label: "Whole page" }]),
+  ),
+);
+
+/* ── Export section ───────────────────────────────────────────────────── */
+{
+  const EXPORT_PRESETS = [
+    { label: "Portrait 3:4 · 1080", w: 1080, h: 1440 },
+    { label: "Portrait 4:5 · 1600", w: 1600, h: 2000 },
+    { label: "Square · 2048", w: 2048, h: 2048 },
+    { label: "Landscape FHD", w: 1920, h: 1080 },
+    { label: "4K Portrait 3:4", w: 2880, h: 3840 },
+    { label: "4K Landscape", w: 3840, h: 2160 },
+  ];
+  const wIn = el("input", { type: "number", min: 64, max: 8192, value: 2880, style: "width:100%" });
+  const hIn = el("input", { type: "number", min: 64, max: 8192, value: 3840, style: "width:100%" });
+  const trans = el("button", { class: "toggle" }, el("span", {}, "Transparent background"), el("span", { class: "state" }, "OFF"));
+  let transparent = false;
+  trans.addEventListener("click", () => { transparent = !transparent; trans.querySelector(".state").textContent = transparent ? "ON" : "OFF"; });
+  let jpeg = false;
+  const fmt = el("button", { class: "toggle" }, el("span", {}, "Format"), el("span", { class: "state" }, "PNG"));
+  fmt.addEventListener("click", () => { jpeg = !jpeg; fmt.querySelector(".state").textContent = jpeg ? "JPG" : "PNG"; });
+
+  const presetBtns = EXPORT_PRESETS.map((p) =>
+    el("button", { class: "chip", onclick: () => { wIn.value = p.w; hIn.value = p.h; } }, p.label));
+
+  root.append(section("Export image",
+    el("div", { class: "btns", style: "margin-bottom:10px" }, ...presetBtns),
+    el("div", { class: "grid2", style: "margin-bottom:10px" },
+      el("label", { class: "row", style: "margin:0" }, el("div", { class: "rowhead" }, el("span", {}, "Width")), wIn),
+      el("label", { class: "row", style: "margin:0" }, el("div", { class: "rowhead" }, el("span", {}, "Height")), hIn),
+    ),
+    trans, fmt,
+    el("button", {
+      class: "primary",
+      onclick: () => exportImage(
+        Math.round(Number(wIn.value)), Math.round(Number(hIn.value)),
+        { transparent, jpeg },
+      ),
+    }, "⬇ Download render"),
+    el("div", { class: "hint", style: "margin-top:8px" }, "Render is taken at the resting angle (cursor-lean removed) so it's repeatable."),
+  ));
+}
+
+/* ── Config JSON + reset ──────────────────────────────────────────────── */
+jsonEl = el("pre", {}, JSON.stringify(cfg, null, 2));
+root.append(section("Config",
+  el("button", { class: "ghost", style: "margin-bottom:8px",
+    onclick: () => { navigator.clipboard?.writeText(JSON.stringify(cfg, null, 2)); toast("Config JSON copied"); } }, "Copy config JSON"),
+  el("button", { class: "ghost",
+    onclick: () => { Object.assign(cfg, structuredClone(DEFAULTS)); bg = BG_PRESETS[0].value; location.reload(); } }, "Reset to defaults"),
+  jsonEl,
+));
+
+/* ── Drag & drop onto the stage sets the cover ────────────────────────── */
+const stage = document.getElementById("stage");
+["dragenter", "dragover"].forEach((ev) => stage.addEventListener(ev, (e) => { e.preventDefault(); document.body.classList.add("dragging"); }));
+["dragleave", "drop"].forEach((ev) => stage.addEventListener(ev, (e) => { e.preventDefault(); if (ev === "drop" || e.target === stage) document.body.classList.remove("dragging"); }));
+stage.addEventListener("drop", (e) => {
+  const f = e.dataTransfer?.files?.[0];
+  if (f && f.type.startsWith("image/")) {
+    const coverDot = root.querySelector(".uploadrow .dot");
+    handleUpload("cover", f, coverDot);
+  }
+});
+
+/* ── Share / toast ────────────────────────────────────────────────────── */
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 1800);
+}
+document.getElementById("share").addEventListener("click", async () => {
+  const isFile = location.protocol === "file:";
+  if (isFile) {
+    toast("Opened from disk — host the file or deploy for a link");
+    return;
+  }
+  const url = location.href;
+  try {
+    if (navigator.share) { await navigator.share({ title: "Book Builder", url }); }
+    else { await navigator.clipboard.writeText(url); toast("Link copied to clipboard"); }
+  } catch { /* user cancelled share sheet */ }
+});
+</script>
+</body>
+</html>
